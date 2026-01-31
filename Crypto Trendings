@@ -1,0 +1,322 @@
+import requests
+import time
+import json
+import os
+import sys
+import argparse
+from dataclasses import dataclass, asdict
+from typing import List, Dict, Optional
+from datetime import datetime, timedelta
+
+# =====================================================
+# GLOBAL CONFIG
+# =====================================================
+
+CMC_API_KEY = "YOUR_CMC_API_KEY"
+DEXTOOLS_API_KEY = "YOUR_DEXTOOLS_API_KEY"
+
+CACHE_DIR = "cache"
+CACHE_TTL_SECONDS = 300
+REQUEST_TIMEOUT = 15
+RETRY_COUNT = 3
+RETRY_DELAY = 2
+
+USER_AGENT = "MegaTrendingCryptoBot/1.0"
+
+# =====================================================
+# UTILS
+# =====================================================
+
+def ensure_cache_dir():
+    if not os.path.exists(CACHE_DIR):
+        os.makedirs(CACHE_DIR)
+
+def cache_path(name: str) -> str:
+    return os.path.join(CACHE_DIR, f"{name}.json")
+
+def is_cache_valid(path: str) -> bool:
+    if not os.path.exists(path):
+        return False
+    age = time.time() - os.path.getmtime(path)
+    return age < CACHE_TTL_SECONDS
+
+def load_cache(path: str):
+    with open(path, "r") as f:
+        return json.load(f)
+
+def save_cache(path: str, data):
+    with open(path, "w") as f:
+        json.dump(data, f, indent=2)
+
+def http_get(url: str, headers: Optional[Dict] = None) -> Dict:
+    for attempt in range(RETRY_COUNT):
+        try:
+            r = requests.get(
+                url,
+                headers=headers,
+                timeout=REQUEST_TIMEOUT
+            )
+            r.raise_for_status()
+            return r.json()
+        except Exception as e:
+            if attempt == RETRY_COUNT - 1:
+                raise
+            time.sleep(RETRY_DELAY)
+
+# =====================================================
+# DATA MODELS
+# =====================================================
+
+@dataclass
+class TrendingItem:
+    source: str
+    name: str
+    symbol: str
+    chain: Optional[str] = None
+    price_usd: Optional[float] = None
+    volume_24h: Optional[float] = None
+    liquidity: Optional[float] = None
+    rank: Optional[int] = None
+    raw_score: Optional[float] = None
+    normalized_score: Optional[float] = None
+
+# =====================================================
+# BASE API CLIENT
+# =====================================================
+
+class BaseClient:
+    def __init__(self, name: str, headers: Optional[Dict] = None):
+        self.name = name
+        self.headers = headers or {}
+
+    def fetch(self) -> List[TrendingItem]:
+        raise NotImplementedError
+
+# =====================================================
+# COINGECKO CLIENT
+# =====================================================
+
+class CoinGeckoClient(BaseClient):
+    URL = "https://api.coingecko.com/api/v3/search/trending"
+
+    def __init__(self):
+        super().__init__("CoinGecko", {"User-Agent": USER_AGENT})
+
+    def fetch(self) -> List[TrendingItem]:
+        data = http_get(self.URL, self.headers)
+        items = []
+
+        for entry in data.get("coins", []):
+            coin = entry["item"]
+            items.append(
+                TrendingItem(
+                    source=self.name,
+                    name=coin["name"],
+                    symbol=coin["symbol"],
+                    rank=coin.get("market_cap_rank"),
+                    raw_score=float(coin.get("score", 0))
+                )
+            )
+        return items
+
+# =====================================================
+# COINMARKETCAP CLIENT
+# =====================================================
+
+class CoinMarketCapClient(BaseClient):
+    URL = "https://pro-api.coinmarketcap.com/v1/cryptocurrency/trending/latest"
+
+    def __init__(self):
+        super().__init__(
+            "CoinMarketCap",
+            {
+                "Accepts": "application/json",
+                "X-CMC_PRO_API_KEY": CMC_API_KEY,
+                "User-Agent": USER_AGENT,
+            }
+        )
+
+    def fetch(self) -> List[TrendingItem]:
+        data = http_get(self.URL, self.headers)
+        items = []
+
+        for coin in data.get("data", []):
+            usd = coin.get("quote", {}).get("USD", {})
+            items.append(
+                TrendingItem(
+                    source=self.name,
+                    name=coin["name"],
+                    symbol=coin["symbol"],
+                    rank=coin.get("cmc_rank"),
+                    price_usd=usd.get("price"),
+                    volume_24h=usd.get("volume_24h"),
+                    raw_score=usd.get("volume_change_24h", 0)
+                )
+            )
+        return items
+
+# =====================================================
+# DEXSCREENER CLIENT
+# =====================================================
+
+class DexScreenerClient(BaseClient):
+    URL = "https://api.dexscreener.com/latest/dex/tokens/trending"
+
+    def __init__(self):
+        super().__init__("DexScreener", {"User-Agent": USER_AGENT})
+
+    def fetch(self) -> List[TrendingItem]:
+        data = http_get(self.URL, self.headers)
+        items = []
+
+        for pair in data.get("pairs", []):
+            base = pair.get("baseToken", {})
+            items.append(
+                TrendingItem(
+                    source=self.name,
+                    name=base.get("name", ""),
+                    symbol=base.get("symbol", ""),
+                    chain=pair.get("chainId"),
+                    price_usd=_safe_float(pair.get("priceUsd")),
+                    volume_24h=_safe_float(pair.get("volume", {}).get("h24")),
+                    liquidity=_safe_float(pair.get("liquidity", {}).get("usd")),
+                    raw_score=_safe_float(pair.get("volume", {}).get("h24"))
+                )
+            )
+        return items
+
+# =====================================================
+# DEXTOOLS CLIENT
+# =====================================================
+
+class DEXToolsClient(BaseClient):
+    URL = "https://public-api.dextools.io/trial/v2/trending"
+
+    def __init__(self):
+        super().__init__(
+            "DEXTools",
+            {
+                "accept": "application/json",
+                "X-API-KEY": DEXTOOLS_API_KEY,
+                "User-Agent": USER_AGENT,
+            }
+        )
+
+    def fetch(self) -> List[TrendingItem]:
+        data = http_get(self.URL, self.headers)
+        items = []
+
+        for token in data.get("data", []):
+            items.append(
+                TrendingItem(
+                    source=self.name,
+                    name=token.get("name", ""),
+                    symbol=token.get("symbol", ""),
+                    chain=token.get("chain"),
+                    liquidity=_safe_float(token.get("liquidity")),
+                    raw_score=_safe_float(token.get("liquidity"))
+                )
+            )
+        return items
+
+# =====================================================
+# HELPERS
+# =====================================================
+
+def _safe_float(val):
+    try:
+        return float(val)
+    except Exception:
+        return None
+
+def normalize_scores(items: List[TrendingItem]):
+    scores = [i.raw_score for i in items if i.raw_score is not None]
+    if not scores:
+        return
+
+    min_s, max_s = min(scores), max(scores)
+    span = max_s - min_s if max_s != min_s else 1
+
+    for item in items:
+        if item.raw_score is None:
+            item.normalized_score = 0
+        else:
+            item.normalized_score = (item.raw_score - min_s) / span
+
+# =====================================================
+# AGGREGATOR
+# =====================================================
+
+class TrendingAggregator:
+    def __init__(self, use_cache: bool = True):
+        self.use_cache = use_cache
+        self.clients = [
+            CoinGeckoClient(),
+            CoinMarketCapClient(),
+            DexScreenerClient(),
+            DEXToolsClient(),
+        ]
+
+    def fetch_all(self) -> List[TrendingItem]:
+        ensure_cache_dir()
+        all_items = []
+
+        for client in self.clients:
+            cache_file = cache_path(client.name)
+            try:
+                if self.use_cache and is_cache_valid(cache_file):
+                    raw = load_cache(cache_file)
+                    items = [TrendingItem(**x) for x in raw]
+                else:
+                    items = client.fetch()
+                    save_cache(cache_file, [asdict(i) for i in items])
+
+                all_items.extend(items)
+            except Exception as e:
+                print(f"[WARN] {client.name} failed: {e}")
+
+        normalize_scores(all_items)
+        return all_items
+
+# =====================================================
+# CLI
+# =====================================================
+
+def parse_args():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--top", type=int, default=20)
+    parser.add_argument("--no-cache", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    return parser.parse_args()
+
+# =====================================================
+# MAIN
+# =====================================================
+
+def main():
+    args = parse_args()
+    aggregator = TrendingAggregator(use_cache=not args.no_cache)
+    items = aggregator.fetch_all()
+
+    items = sorted(
+        items,
+        key=lambda x: x.normalized_score or 0,
+        reverse=True
+    )
+
+    if args.json:
+        print(json.dumps([asdict(i) for i in items[:args.top]], indent=2))
+        return
+
+    print("\n🔥 MEGA TRENDING CRYPTO LIST 🔥\n")
+    for i, item in enumerate(items[:args.top], 1):
+        print(
+            f"{i:02d}. [{item.source}] {item.name} ({item.symbol}) "
+            f"| score={item.normalized_score:.4f} "
+            f"| chain={item.chain}"
+        )
+
+    print(f"\nTotal items collected: {len(items)}")
+
+if __name__ == "__main__":
+    main()
