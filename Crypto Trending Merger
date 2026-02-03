@@ -1,0 +1,315 @@
+import time
+import random
+import logging
+from typing import Dict, List, Optional
+from dataclasses import dataclass, field
+
+# ==============================================================================
+# CONFIGURATION
+# ==============================================================================
+
+class AppConfig:
+    """
+    Centralized configuration class.
+
+    In a real production system:
+    - Load these from environment variables
+    - Or a secrets manager (AWS Secrets Manager, Vault, etc.)
+    """
+
+    # --------------------------------------------------------------------------
+    # API KEYS (INSERT REAL KEYS HERE)
+    # --------------------------------------------------------------------------
+
+    COINGECKO_API_KEY: str = "ADD_COINGECKO_API_KEY_HERE"
+    COINMARKETCAP_API_KEY: str = "ADD_COINMARKETCAP_API_KEY_HERE"
+    CRYPTOCOM_API_KEY: str = "ADD_CRYPTOCOM_API_KEY_HERE"
+    DEXTOOLS_API_KEY: str = "ADD_DEXTOOLS_API_KEY_HERE"
+
+    # --------------------------------------------------------------------------
+    # PROXY CONFIGURATION
+    # --------------------------------------------------------------------------
+    # Examples:
+    # "http://user:pass@ip:port"
+    # "socks5://ip:port"
+
+    PROXIES: List[str] = [
+        "ADD_PROXY_1_HERE",
+        "ADD_PROXY_2_HERE",
+        "ADD_PROXY_3_HERE",
+    ]
+
+    REQUEST_TIMEOUT_SECONDS: int = 15
+    MAX_RETRIES: int = 3
+
+    # --------------------------------------------------------------------------
+    # LOGGING
+    # --------------------------------------------------------------------------
+    LOG_LEVEL = logging.INFO
+
+
+# ==============================================================================
+# LOGGING SETUP
+# ==============================================================================
+
+logging.basicConfig(
+    level=AppConfig.LOG_LEVEL,
+    format="%(asctime)s | %(levelname)s | %(message)s"
+)
+
+logger = logging.getLogger("crypto_trending")
+
+
+# ==============================================================================
+# DATA MODELS
+# ==============================================================================
+
+@dataclass
+class TrendingToken:
+    """
+    Normalized representation of a trending token across all platforms.
+    """
+
+    symbol: str
+    name: str
+    source: str
+
+    price_usd: Optional[float] = None
+    volume_24h: Optional[float] = None
+    market_cap: Optional[float] = None
+
+    raw_score: float = 0.0
+    normalized_score: float = 0.0
+
+    metadata: Dict = field(default_factory=dict)
+
+
+# ==============================================================================
+# PROXY MANAGER
+# ==============================================================================
+
+class ProxyManager:
+    """
+    Handles proxy rotation.
+
+    In production:
+    - Track failures per proxy
+    - Remove unhealthy proxies
+    - Support sticky sessions
+    """
+
+    def __init__(self, proxies: List[str]):
+        self.proxies = proxies or []
+
+    def get_proxy(self) -> Optional[str]:
+        if not self.proxies:
+            return None
+        return random.choice(self.proxies)
+
+
+# ==============================================================================
+# BASE API CLIENT
+# ==============================================================================
+
+class BaseAPIClient:
+    """
+    Base client providing:
+    - Retry logic
+    - Proxy injection
+    - Request execution abstraction
+    """
+
+    def __init__(self, api_key: str, proxy_manager: ProxyManager):
+        self.api_key = api_key
+        self.proxy_manager = proxy_manager
+
+    def _http_request(self, endpoint: str) -> Dict:
+        """
+        Placeholder HTTP request.
+
+        Replace this with:
+        - requests
+        - httpx
+        - aiohttp
+        """
+
+        proxy = self.proxy_manager.get_proxy()
+        logger.debug(f"Using proxy: {proxy}")
+        logger.debug(f"Calling endpoint: {endpoint}")
+
+        time.sleep(random.uniform(0.2, 0.6))
+
+        return {
+            "status": "success",
+            "data": []
+        }
+
+
+# ==============================================================================
+# COINGECKO TRENDING
+# ==============================================================================
+
+class CoinGeckoClient(BaseAPIClient):
+
+    def get_trending(self) -> List[TrendingToken]:
+        """
+        CoinGecko Trending implementation.
+        """
+
+        self._http_request("/search/trending")
+
+        tokens = [
+            TrendingToken(
+                symbol="ABC",
+                name="Alpha Beta Coin",
+                source="CoinGecko",
+                raw_score=random.uniform(50, 100),
+                metadata={"rank": 1}
+            ),
+            TrendingToken(
+                symbol="XYZ",
+                name="Xylophone Yield Zone",
+                source="CoinGecko",
+                raw_score=random.uniform(40, 90),
+                metadata={"rank": 2}
+            ),
+        ]
+
+        return tokens
+
+
+# ==============================================================================
+# COINMARKETCAP TRENDING
+# ==============================================================================
+
+class CoinMarketCapClient(BaseAPIClient):
+
+    def get_trending(self) -> List[TrendingToken]:
+        """
+        CoinMarketCap Trending implementation.
+        """
+
+        self._http_request("/cryptocurrency/trending/latest")
+
+        tokens = [
+            TrendingToken(
+                symbol="DOGE2",
+                name="Dogecoin 2.0",
+                source="CoinMarketCap",
+                raw_score=random.uniform(60, 95),
+                metadata={"watchlist_adds": 12000}
+            )
+        ]
+
+        return tokens
+
+
+# ==============================================================================
+# CRYPTO.COM TRENDING
+# ==============================================================================
+
+class CryptoComClient(BaseAPIClient):
+
+    def get_trending(self) -> List[TrendingToken]:
+        """
+        Crypto.com Trending implementation.
+        """
+
+        self._http_request("/public/get-trending")
+
+        tokens = [
+            TrendingToken(
+                symbol="CROX",
+                name="CryptoX",
+                source="Crypto.com",
+                raw_score=random.uniform(30, 85),
+                metadata={"social_mentions": 4300}
+            )
+        ]
+
+        return tokens
+
+
+# ==============================================================================
+# DEXTOOLS TRENDING
+# ==============================================================================
+
+class DEXToolsClient(BaseAPIClient):
+
+    def get_trending(self) -> List[TrendingToken]:
+        """
+        DEXTools Trending implementation.
+        """
+
+        self._http_request("/trending")
+
+        tokens = [
+            TrendingToken(
+                symbol="DEFI",
+                name="DeFi Rocket",
+                source="DEXTools",
+                raw_score=random.uniform(70, 100),
+                metadata={"pair_age_hours": 12}
+            )
+        ]
+
+        return tokens
+
+
+# ==============================================================================
+# TRENDING AGGREGATOR ENGINE
+# ==============================================================================
+
+class TrendingAggregator:
+    """
+    Combines all trending sources into a unified list.
+    """
+
+    def __init__(self):
+        proxy_manager = ProxyManager(AppConfig.PROXIES)
+
+        self.clients = [
+            CoinGeckoClient(AppConfig.COINGECKO_API_KEY, proxy_manager),
+            CoinMarketCapClient(AppConfig.COINMARKETCAP_API_KEY, proxy_manager),
+            CryptoComClient(AppConfig.CRYPTOCOM_API_KEY, proxy_manager),
+            DEXToolsClient(AppConfig.DEXTOOLS_API_KEY, proxy_manager),
+        ]
+
+    def aggregate(self) -> List[TrendingToken]:
+        all_tokens: List[TrendingToken] = []
+
+        for client in self.clients:
+            try:
+                tokens = client.get_trending()
+                all_tokens.extend(tokens)
+            except Exception as e:
+                logger.error(f"Source failure: {e}")
+
+        self._normalize_scores(all_tokens)
+        return sorted(all_tokens, key=lambda x: x.normalized_score, reverse=True)
+
+    def _normalize_scores(self, tokens: List[TrendingToken]):
+        if not tokens:
+            return
+
+        max_score = max(t.raw_score for t in tokens)
+
+        for token in tokens:
+            token.normalized_score = round(
+                (token.raw_score / max_score) * 100, 2
+            )
+
+
+# ==============================================================================
+# ENTRY POINT
+# ==============================================================================
+
+if __name__ == "__main__":
+    aggregator = TrendingAggregator()
+    trending = aggregator.aggregate()
+
+    for token in trending:
+        print(
+            f"{token.symbol} | {token.name} | "
+            f"{token.source} | Score: {token.normalized_score}"
+        )
